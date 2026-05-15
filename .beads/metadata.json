@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "server",
+  "dolt_database": "ccsm",
+  "project_id": "373d25f3-ebd7-4190-b90f-c0feb79cf3d5"
+}
