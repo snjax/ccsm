@@ -60,13 +60,14 @@
   class:selected
   class="session-row"
   data-tree-row
+  data-testid="session-row"
   type="button"
   tabindex={focused ? 0 : -1}
   aria-current={selected ? 'page' : undefined}
   title={session.title}
   onclick={onSelect}
 >
-  <span class="title">
+  <span class="title" data-testid="session-row-title">
     {#each titleParts as part}
       {#if part.marked}
         <mark>{part.text}</mark>
@@ -76,7 +77,7 @@
     {/each}
   </span>
   {#if snippet}
-    <span class="snippet">
+    <span class="snippet" data-testid="session-row-snippet">
       {#each snippetParts as part}
         {#if part.marked}
           <mark>{part.text}</mark>
@@ -86,7 +87,7 @@
       {/each}
     </span>
   {/if}
-  <span class="meta">{updatedLabel}</span>
+  <span class="meta" data-testid="session-row-meta">{updatedLabel}</span>
 </button>
 
 <style>

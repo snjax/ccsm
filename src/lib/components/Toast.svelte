@@ -39,7 +39,7 @@
 
 <div class="toast-region" aria-live="polite" aria-atomic="true">
   {#each toasts as toast (toast.id)}
-    <div class:error={toast.kind === 'error'} class="toast">
+    <div class:error={toast.kind === 'error'} class="toast" data-testid="toast">
       {toast.message}
     </div>
   {/each}

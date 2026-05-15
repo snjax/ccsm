@@ -181,6 +181,7 @@
   class="tree"
   bind:this={tree}
   role="tree"
+  data-testid="sidebar-tree"
   aria-label="Projects and sessions"
   tabindex="-1"
   onfocusin={onFocusIn}

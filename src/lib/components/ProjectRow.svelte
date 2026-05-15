@@ -24,15 +24,18 @@
   class:expanded
   class="project-row"
   data-tree-row
+  data-testid="project-row"
   type="button"
   tabindex={focused ? 0 : -1}
   aria-expanded={expanded}
   title={project.cwd ?? project.path}
   onclick={onToggle}
 >
-  <span class:expanded class="chevron" aria-hidden="true">›</span>
-  <span class="project-name">{displayName}</span>
-  <span class="count" aria-label={`${project.sessions.length} sessions`}>{project.sessions.length}</span>
+  <span class:expanded class="chevron" data-testid="project-chevron" aria-hidden="true">›</span>
+  <span class="project-name" data-testid="project-name">{displayName}</span>
+  <span class="count" data-testid="project-count" aria-label={`${project.sessions.length} sessions`}>
+    {project.sessions.length}
+  </span>
 </button>
 
 <style>

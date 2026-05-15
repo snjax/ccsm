@@ -5,7 +5,7 @@
   let html = $derived(renderMarkdown(markdown));
 </script>
 
-<article class="markdown">{@html html}</article>
+<article class="markdown" data-testid="markdown-body">{@html html}</article>
 
 <style>
   .markdown {

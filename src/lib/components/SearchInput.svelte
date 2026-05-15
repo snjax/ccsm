@@ -32,17 +32,28 @@
   <input
     {value}
     type="search"
+    data-testid="search-input"
     placeholder="Search projects, paths, content…"
     oninput={handleInput}
     onkeydown={handleKeydown}
   />
 
   {#if resultCount !== null}
-    <span class="badge" aria-label={`${resultCount} results`}>{resultCount} results</span>
+    <span class="badge" data-testid="search-result-count" aria-label={`${resultCount} results`}>
+      {resultCount} results
+    </span>
   {/if}
 
   {#if value}
-    <button class="clear" type="button" aria-label="Clear search" onclick={onClear}>×</button>
+    <button
+      class="clear"
+      type="button"
+      data-testid="search-clear"
+      aria-label="Clear search"
+      onclick={onClear}
+    >
+      ×
+    </button>
   {/if}
 </label>
 

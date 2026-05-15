@@ -9,3 +9,30 @@ Prerequisites on Linux: Rust 1.94+, Node 20+, pnpm, `libwebkit2gtk-4.1-dev`, `li
 Install and develop with `pnpm install && pnpm tauri dev`.
 
 Build a desktop package with `pnpm tauri build`.
+
+## Packaging
+
+Build release desktop packages:
+
+```bash
+pnpm tauri build
+```
+
+Install the Debian package:
+
+```bash
+sudo apt install ./src-tauri/target/release/bundle/deb/<deb-path>
+```
+
+Run the AppImage:
+
+```bash
+chmod +x src-tauri/target/release/bundle/appimage/*.AppImage
+src-tauri/target/release/bundle/appimage/*.AppImage
+```
+
+Uninstall the Debian package:
+
+```bash
+sudo apt remove ccsm
+```

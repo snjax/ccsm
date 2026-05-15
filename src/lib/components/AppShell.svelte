@@ -13,21 +13,21 @@
   let leftFr = $derived(leftPct / Math.max(0.05, 1 - leftPct));
 </script>
 
-<div class="shell">
+<div class="shell" data-testid="app-shell">
   {#if header}
-    <header class="header">
+    <header class="header" data-testid="app-header">
       {@render header()}
     </header>
   {/if}
 
   <div class="workspace" style:grid-template-columns={`${leftFr}fr 4px 1fr`}>
-    <aside class="sidebar" aria-label="Sessions">
+    <aside class="sidebar" aria-label="Sessions" data-testid="sidebar">
       {@render left()}
     </aside>
 
     <Splitter storageKey="ccsm.sidebar.width" onChange={(position) => (leftPct = position)} />
 
-    <main class="main">
+    <main class="main" data-testid="main">
       {@render right()}
     </main>
   </div>

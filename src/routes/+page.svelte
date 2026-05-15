@@ -40,10 +40,12 @@
   <div class="toolbar">
     <div class="brand" aria-label="Claude Code Session Manager">
       <div class="brand-row">
-        <div class="title">Claude Code Session Manager</div>
-        <span class="version">v0.1</span>
+        <div class="title" data-testid="app-title">Claude Code Session Manager</div>
+        <span class="version" data-testid="version-pill">v0.1</span>
       </div>
-      <div class="subtitle">{sessionTotal} sessions in {projectTotal} projects</div>
+      <div class="subtitle" data-testid="project-count-label">
+        {sessionTotal} sessions in {projectTotal} projects
+      </div>
     </div>
     <SearchInput
       value={appStore.searchQuery}
@@ -56,9 +58,9 @@
 
 {#snippet left()}
   {#if appStore.loadingProjects}
-    <div class="state-msg">Scanning ~/.claude/projects/…</div>
+    <div class="state-msg" data-testid="loading-projects">Scanning ~/.claude/projects/…</div>
   {:else if appStore.loadError}
-    <div class="state-msg error">
+    <div class="state-msg error" data-testid="error-projects">
       <p>{appStore.loadError}</p>
       <button type="button" onclick={() => loadProjects(true)}>Retry</button>
     </div>
@@ -82,7 +84,7 @@
 
 {#snippet right()}
   {#if !appStore.selectedSession}
-    <div class="empty">
+    <div class="empty" data-testid="empty-right">
       <svg viewBox="0 0 64 64" aria-hidden="true">
         <path d="M14 13h36a4 4 0 0 1 4 4v30a4 4 0 0 1-4 4H14a4 4 0 0 1-4-4V17a4 4 0 0 1 4-4Z" />
         <path d="M19 22h18M19 31h26M19 40h14" />

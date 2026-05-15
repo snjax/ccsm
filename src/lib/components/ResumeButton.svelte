@@ -11,7 +11,7 @@
   let disabled = $derived(!session.id || !session.cwd || busy);
 </script>
 
-<button class="resume" type="button" {disabled} onclick={onResume}>
+<button class="resume" type="button" data-testid="resume-button" {disabled} onclick={onResume}>
   <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false">
     <path d="M4 5h16v14H4z" />
     <path d="m7 9 3 3-3 3" />

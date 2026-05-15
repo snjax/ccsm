@@ -1,6 +1,6 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/schema.json",
-  "productName": "Claude Code Session Manager",
+  "productName": "ccsm",
   "version": "0.1.0",
   "identifier": "dev.snjax.ccsm",
   "build": {
@@ -22,13 +22,19 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self'; connect-src ipc: http://ipc.localhost"
     }
   },
   "bundle": {
     "active": true,
     "targets": ["appimage", "deb"],
-    "icon": [],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png",
+      "icons/icon.ico"
+    ],
     "category": "DeveloperTool",
     "shortDescription": "Browse and resume Claude Code sessions",
     "longDescription": "Desktop tool to scan, browse, search and resume Claude Code sessions stored in ~/.claude/projects/."

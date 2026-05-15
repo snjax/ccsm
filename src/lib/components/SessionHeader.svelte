@@ -42,10 +42,16 @@
   }
 </script>
 
-<header class="session-header">
+<header class="session-header" data-testid="session-header">
   <div class="info">
     <div class="topline">
-      <button class="session-id" type="button" title="Copy session id" onclick={copySessionId}>
+      <button
+        class="session-id"
+        type="button"
+        data-testid="session-id"
+        title="Copy session id"
+        onclick={copySessionId}
+      >
         {sessionId}
       </button>
     </div>
@@ -54,7 +60,7 @@
       {session.cwd ?? 'No working directory'}
     </div>
 
-    <div class="meta">
+    <div class="meta" data-testid="session-meta">
       <span>Started {startedLabel}</span>
       <span>Updated {updatedLabel}</span>
       <span class="badge">{session.message_count} messages</span>

@@ -179,6 +179,7 @@
   class:dragging
   class="splitter"
   role="separator"
+  data-testid="splitter"
   aria-orientation="vertical"
   aria-valuemin={min}
   aria-valuemax={valueMax}
