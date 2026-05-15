@@ -26,6 +26,10 @@
   }
 
   function selectSession(session: SessionMeta) {
+    if (appStore.selectedSession?.file_path === session.file_path) {
+      return;
+    }
+
     appStore.selectedSession = session;
   }
 
@@ -38,20 +42,19 @@
 
 {#snippet header()}
   <div class="toolbar">
-    <div class="brand" aria-label="Claude Code Session Manager">
-      <div class="brand-row">
-        <div class="title" data-testid="app-title">Claude Code Session Manager</div>
-        <span class="version" data-testid="version-pill">v0.1</span>
-      </div>
-      <div class="subtitle" data-testid="project-count-label">
-        {sessionTotal} sessions in {projectTotal} projects
-      </div>
+    <div class="subtitle" data-testid="project-count-label">
+      {sessionTotal} sessions in {projectTotal} projects
     </div>
     <SearchInput
       value={appStore.searchQuery}
       resultCount={resultCount}
+      chatMatchCount={appStore.selectedSession && appStore.searchQuery ? appStore.chatMatchCount : null}
+      chatMatchIndex={appStore.selectedSession && appStore.searchQuery ? appStore.chatMatchIndex : null}
       onInput={(value) => appStore.scheduleSearch(value)}
       onClear={() => appStore.clearSearch()}
+      onAdvance={(dir) => appStore.requestStep(dir)}
+      onPrev={() => appStore.chatPrev()}
+      onNext={() => appStore.chatNext()}
     />
   </div>
 {/snippet}
@@ -109,37 +112,6 @@
     justify-content: space-between;
     gap: var(--sp-4);
     padding: 0 var(--sp-5);
-  }
-
-  .brand {
-    display: grid;
-    min-width: 0;
-    gap: var(--sp-0);
-  }
-
-  .brand-row {
-    display: flex;
-    min-width: 0;
-    align-items: center;
-    gap: var(--sp-2);
-  }
-
-  .title {
-    color: var(--text);
-    font-size: 0.98rem;
-    font-weight: 800;
-    white-space: nowrap;
-  }
-
-  .version {
-    border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
-    border-radius: 999px;
-    background: var(--accent-tint);
-    color: var(--accent);
-    font-size: 0.68rem;
-    font-weight: 800;
-    line-height: 1.25;
-    padding: var(--sp-0) var(--sp-2);
   }
 
   .subtitle {
@@ -234,10 +206,6 @@
       flex-direction: column;
       gap: var(--sp-2);
       padding: var(--sp-3);
-    }
-
-    .title {
-      white-space: normal;
     }
   }
 </style>

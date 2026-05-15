@@ -36,7 +36,8 @@
 <style>
   .shell {
     display: flex;
-    min-height: 100vh;
+    height: 100vh;
+    height: 100dvh;
     background: var(--bg);
     color: var(--text);
     flex-direction: column;
@@ -44,7 +45,7 @@
 
   .header {
     display: flex;
-    min-height: 48px;
+    min-height: 42px;
     border-bottom: 1px solid var(--border);
     background: color-mix(in srgb, var(--bg-elev) 92%, transparent);
     box-shadow: var(--shadow-sm);
@@ -60,15 +61,18 @@
   }
 
   .sidebar {
+    min-height: 0;
     min-width: 0;
     border-right: 1px solid transparent;
     background: var(--bg-elev);
-    overflow: auto;
+    overflow-x: hidden;
+    overflow-y: auto;
   }
 
   .main {
+    min-height: 0;
     min-width: 0;
     background: var(--bg);
-    overflow: auto;
+    overflow: hidden;
   }
 </style>

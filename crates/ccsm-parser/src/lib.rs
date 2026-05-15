@@ -1,10 +1,12 @@
 //! Headless parser for Claude Code session files.
 #![deny(missing_docs)]
 
+pub(crate) mod contrast;
 pub mod discovery;
 pub mod error;
 pub mod message;
 pub mod render;
+pub mod role;
 pub mod search;
 pub mod session;
 
@@ -14,7 +16,7 @@ pub use message::{
     AssistantMessage, ContentBlock, Message, RawLine, SummaryMessage, SystemMessage, UserContent,
     UserMessage,
 };
-pub use render::render_markdown;
+pub use render::{render_html, render_markdown};
 pub use search::{MatchKind, SearchIndex, SessionMatch};
 pub use session::{parse_session, parse_session_meta, Session, SessionMeta};
 

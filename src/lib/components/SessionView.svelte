@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from '$lib/api';
+  import { appStore } from '$lib/stores.svelte';
   import type { SessionMeta } from '$lib/types';
   import MarkdownView from './MarkdownView.svelte';
   import SessionHeader from './SessionHeader.svelte';
@@ -7,22 +8,23 @@
 
   let { session }: { session: SessionMeta } = $props();
 
-  let markdown = $state<string | null>(null);
+  let html = $state<string | null>(null);
   let loadError = $state<string | null>(null);
   let resumeBusy = $state(false);
   let retryToken = $state(0);
+  let lastStepToken = appStore.stepRequestToken;
 
   $effect(() => {
     const path = session.file_path;
     retryToken;
-    markdown = null;
+    html = null;
     loadError = null;
 
     api
-      .getSessionMarkdown(path)
-      .then((md) => {
+      .getSessionHtml(path)
+      .then((renderedHtml) => {
         if (session.file_path === path) {
-          markdown = md;
+          html = renderedHtml;
         }
       })
       .catch((error: unknown) => {
@@ -30,6 +32,27 @@
           loadError = errorMessage(error);
         }
       });
+  });
+
+  $effect(() => {
+    appStore.searchQuery;
+    session.file_path;
+    appStore.setChatMatches(0);
+  });
+
+  $effect(() => {
+    const token = appStore.stepRequestToken;
+
+    if (token === lastStepToken) {
+      return;
+    }
+
+    lastStepToken = token;
+    if (appStore.stepDirection === -1) {
+      appStore.chatPrev();
+    } else {
+      appStore.chatNext();
+    }
   });
 
   async function onResume() {
@@ -52,6 +75,18 @@
     retryToken += 1;
   }
 
+  function onMatchesChange(count: number) {
+    appStore.setChatMatches(count);
+  }
+
+  function prev() {
+    appStore.chatPrev();
+  }
+
+  function next() {
+    appStore.chatNext();
+  }
+
   function errorMessage(error: unknown) {
     return error instanceof Error ? error.message : String(error);
   }
@@ -66,7 +101,7 @@
         <div class="banner err" role="alert">Failed to load: {loadError}</div>
         <button class="retry" type="button" onclick={retryLoad}>Retry</button>
       </div>
-    {:else if markdown === null}
+    {:else if html === null}
       <div class="loading" aria-label="Loading session transcript">
         <div class="skel wide"></div>
         <div class="skel"></div>
@@ -74,7 +109,15 @@
         <div class="skel short"></div>
       </div>
     {:else}
-      <MarkdownView {markdown} />
+      <MarkdownView
+        {html}
+        query={appStore.searchQuery}
+        activeIndex={appStore.chatMatchIndex}
+        matchCount={appStore.chatMatchCount}
+        {onMatchesChange}
+        onPrev={prev}
+        onNext={next}
+      />
     {/if}
   </div>
 </div>
@@ -82,13 +125,16 @@
 <style>
   .view {
     display: flex;
-    min-height: 100%;
     flex-direction: column;
+    height: 100%;
+    min-height: 0;
   }
 
   .body {
     min-height: 0;
     flex: 1;
+    overflow-x: hidden;
+    overflow-y: auto;
   }
 
   .loading {

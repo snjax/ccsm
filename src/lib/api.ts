@@ -1,10 +1,14 @@
 import type { Project, SessionMatch, SessionMeta } from './types';
+import { renderMarkdown } from './markdown';
 
 type MockShape = {
   projects?: Project[];
   searchResults?: SessionMatch[];
   markdown?: string;
+  html?: string;
 };
+
+let mockHtml: string | null = null;
 
 declare global {
   interface Window {
@@ -33,6 +37,12 @@ async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>): Promis
       return mock.projects?.[0]?.sessions?.[0] as unknown as T;
     case 'get_session_markdown':
       return (mock.markdown ?? '# Empty session\n\nNo content.') as unknown as T;
+    case 'get_session_html':
+      if (mock.html) {
+        return mock.html as unknown as T;
+      }
+      mockHtml ??= renderMarkdown(mock.markdown ?? '# Empty session\n\nNo content.');
+      return mockHtml as unknown as T;
     case 'search':
       return (mock.searchResults ?? []) as unknown as T;
     case 'spawn_resume':
@@ -47,6 +57,7 @@ async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>): Promis
 export const api = {
   listProjects: (refresh = false) => invokeCmd<Project[]>('list_projects', { refresh }),
   getSessionMeta: (filePath: string) => invokeCmd<SessionMeta>('get_session_meta', { filePath }),
+  getSessionHtml: (filePath: string) => invokeCmd<string>('get_session_html', { filePath }),
   getSessionMarkdown: (filePath: string) => invokeCmd<string>('get_session_markdown', { filePath }),
   search: (query: string) => invokeCmd<SessionMatch[]>('search', { query }),
   spawnResume: (sessionId: string, cwd: string) => invokeCmd<number>('spawn_resume', { sessionId, cwd }),

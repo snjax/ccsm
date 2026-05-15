@@ -1,8 +1,8 @@
 use std::{fs, path::Path};
 
 use ccsm_parser::{
-    discover_projects, parse_session, render_markdown, ContentBlock, MatchKind, Message,
-    SearchIndex,
+    discover_projects, parse_session, render_html, render_markdown, ContentBlock, MatchKind,
+    Message, SearchIndex,
 };
 use tempfile::TempDir;
 
@@ -71,6 +71,16 @@ fn render_minimal_session_includes_roles() {
 
     assert!(markdown.contains("## User"));
     assert!(markdown.contains("## Assistant"));
+}
+
+#[test]
+fn render_minimal_session_html_includes_heading_tags() {
+    let session = parse_session(&fixture_path("minimal_session.jsonl")).expect("parse session");
+    let html = render_html(&session);
+
+    assert!(html.contains("<header class=\"session-meta\"><h1>"));
+    assert!(html.contains("<section class=\"msg msg-user\">"));
+    assert!(html.contains("<section class=\"msg msg-assistant\">"));
 }
 
 #[test]

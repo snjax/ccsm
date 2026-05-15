@@ -1,15 +1,19 @@
 use std::{
+    collections::HashMap,
+    fs,
     path::{Path, PathBuf},
-    sync::Mutex,
-    time::{Duration, Instant},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use ccsm_parser::{
-    discover_projects, parse_session, parse_session_meta, render_markdown, MatchKind, Project,
-    SearchIndex, SessionMatch, SessionMeta,
+    discover_projects, parse_session, parse_session_meta, render_html, render_markdown, MatchKind,
+    Project, SearchIndex, SessionMatch, SessionMeta,
 };
 use serde::Serialize;
 use tauri::State;
+
+use crate::terminal::TerminalTemplate;
 
 const PROJECT_REFRESH_TTL: Duration = Duration::from_secs(5);
 
@@ -64,7 +68,9 @@ pub struct SessionMatchDto {
 pub struct AppState {
     /// Claude Code projects root.
     pub root: PathBuf,
+    pub terminal_template: Option<TerminalTemplate>,
     inner: Mutex<Inner>,
+    markdown_cache: Mutex<HashMap<PathBuf, CachedRender>>,
 }
 
 struct Inner {
@@ -73,19 +79,30 @@ struct Inner {
     discovered_at: Instant,
 }
 
+struct CachedRender {
+    mtime_secs: i64,
+    html: Arc<String>,
+}
+
 impl AppState {
     /// Builds parser state by discovering projects under the configured root.
     #[must_use]
     pub fn new(root: PathBuf) -> Self {
         let projects = discover_projects(&root).unwrap_or_default();
         let index = SearchIndex::build(&projects);
+        let terminal_template = crate::terminal::detect_template();
+        if let Some(template) = &terminal_template {
+            eprintln!("ccsm: terminal = {} {:?}", template.program, template.args);
+        }
         Self {
             root,
+            terminal_template,
             inner: Mutex::new(Inner {
                 projects,
                 index,
                 discovered_at: Instant::now(),
             }),
+            markdown_cache: Mutex::new(HashMap::new()),
         }
     }
 
@@ -128,6 +145,41 @@ impl AppState {
             .lock()
             .map(|guard| guard.index.search(q))
             .unwrap_or_default()
+    }
+
+    fn cached_session_html<F>(
+        &self,
+        path: &Path,
+        mtime_secs: i64,
+        render: F,
+    ) -> Result<Arc<String>, String>
+    where
+        F: FnOnce(&Path) -> Result<String, String>,
+    {
+        if let Some(html) = self
+            .markdown_cache
+            .lock()
+            .map_err(|_| "state poisoned".to_string())?
+            .get(path)
+            .filter(|cached| cached.mtime_secs == mtime_secs)
+            .map(|cached| Arc::clone(&cached.html))
+        {
+            return Ok(html);
+        }
+
+        let html = Arc::new(render(path)?);
+        self.markdown_cache
+            .lock()
+            .map_err(|_| "state poisoned".to_string())?
+            .insert(
+                path.to_path_buf(),
+                CachedRender {
+                    mtime_secs,
+                    html: Arc::clone(&html),
+                },
+            );
+
+        Ok(html)
     }
 }
 
@@ -179,6 +231,19 @@ pub fn get_session_markdown(
     Ok(render_markdown(&session))
 }
 
+/// Returns a rendered HTML transcript for a single session file.
+#[tauri::command]
+pub fn get_session_html(file_path: String, state: State<'_, AppState>) -> Result<String, String> {
+    let path = validate_session_path(&file_path, &state.root)?;
+    let mtime_secs = file_mtime_secs(&path)?;
+    let html = state.cached_session_html(&path, mtime_secs, |path| {
+        let session = parse_session(path).map_err(|e| format!("{e}"))?;
+        Ok(render_html(&session))
+    })?;
+
+    Ok((*html).clone())
+}
+
 /// Searches discovered projects and session content.
 #[tauri::command]
 pub fn search(query: String, state: State<'_, AppState>) -> Result<Vec<SessionMatchDto>, String> {
@@ -214,6 +279,18 @@ fn validate_session_path(input: &str, root: &Path) -> Result<PathBuf, String> {
     }
 
     Ok(canonical)
+}
+
+fn file_mtime_secs(path: &Path) -> Result<i64, String> {
+    let modified = fs::metadata(path)
+        .map_err(|e| format!("cannot stat session file: {e}"))?
+        .modified()
+        .map_err(|e| format!("cannot read session file mtime: {e}"))?;
+    let duration = modified
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| "session file mtime is before UNIX epoch".to_string())?;
+
+    i64::try_from(duration.as_secs()).map_err(|_| "session file mtime is too large".to_string())
 }
 
 fn to_project_dto(project: Project) -> ProjectDto {
@@ -256,6 +333,7 @@ mod tests {
     use std::{
         fs::{self, File},
         io::Write,
+        sync::atomic::{AtomicUsize, Ordering},
     };
 
     use ccsm_parser::{parse_session_meta, MatchKind, Project, SessionMatch};
@@ -395,5 +473,33 @@ mod tests {
         assert_eq!(value["cwd"], Value::Null);
         assert_eq!(value["started_at"], Value::Null);
         assert_eq!(value["updated_at"], Value::Null);
+    }
+
+    #[test]
+    fn cached_session_html_reuses_same_mtime_render() {
+        let temp = TempDir::new().expect("create temp dir");
+        let root = temp.path().join("root");
+        fs::create_dir_all(&root).expect("create root dir");
+        let session = root.join("session.jsonl");
+        write_session(&session, &[]);
+        let state = AppState::new(root);
+        let render_count = AtomicUsize::new(0);
+
+        let first = state
+            .cached_session_html(&session, 123, |_| {
+                render_count.fetch_add(1, Ordering::SeqCst);
+                Ok("<h1>Session</h1>".to_string())
+            })
+            .expect("first render");
+        let second = state
+            .cached_session_html(&session, 123, |_| {
+                render_count.fetch_add(1, Ordering::SeqCst);
+                Ok("<h1>Changed</h1>".to_string())
+            })
+            .expect("cached render");
+
+        assert_eq!(&**first, "<h1>Session</h1>");
+        assert_eq!(&**second, "<h1>Session</h1>");
+        assert_eq!(render_count.load(Ordering::SeqCst), 1);
     }
 }

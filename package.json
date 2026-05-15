@@ -7,6 +7,7 @@
     "dev": "vite dev",
     "build": "vite build",
     "build:tauri:debug": "pnpm build && cargo build -p ccsm",
+    "build:bin": "pnpm build && cargo build -p ccsm --release --features custom-protocol",
     "e2e:install-driver": "cargo install tauri-driver --version 2.0.6 --locked",
     "e2e": "pnpm build:tauri:debug && wdio run wdio.conf.ts",
     "e2e:headless": "sh -c 'if command -v xvfb-run >/dev/null 2>&1; then xvfb-run -a pnpm e2e; else pnpm e2e; fi'",

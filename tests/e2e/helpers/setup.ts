@@ -12,7 +12,7 @@ export async function prepareAppWindow() {
   const handles = await browser.getWindowHandles();
   await browser.switchToWindow(handles[handles.length - 1]);
   try {
-    await browser.$('[data-testid="app-title"]').waitForDisplayed({ timeout: 15000 });
+    await browser.$('[data-testid="app-shell"]').waitForDisplayed({ timeout: 15000 });
   } catch (error) {
     const source = await browser.getPageSource().catch(() => '<unavailable>');
     const title = await browser.getTitle().catch(() => '<unavailable>');

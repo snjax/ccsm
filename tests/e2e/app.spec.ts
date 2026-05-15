@@ -8,10 +8,9 @@ describe('ccsm app', () => {
     await installMockBootstrap();
   });
 
-  it('renders the app title', async () => {
-    const title = await browser.$('[data-testid="app-title"]');
-    await expect(title).toBeDisplayed();
-    await expect(title).toHaveText(/Claude Code/i);
+  it('renders the app shell', async () => {
+    const shell = await browser.$('[data-testid="app-shell"]');
+    await expect(shell).toBeDisplayed();
   });
 
   it('shows the splitter', async () => {
@@ -71,8 +70,8 @@ describe('ccsm app', () => {
     if (await resume.isEnabled()) {
       await resume.click();
       await browser.pause(500);
-      const title = await browser.$('[data-testid="app-title"]');
-      await expect(title).toBeDisplayed();
+      const shell = await browser.$('[data-testid="app-shell"]');
+      await expect(shell).toBeDisplayed();
     }
   });
 });

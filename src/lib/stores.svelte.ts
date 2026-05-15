@@ -11,6 +11,10 @@ class AppStore {
   searchResults: SessionMatch[] | null = $state(null);
   searchError: string | null = $state(null);
   searchBusy = $state(false);
+  stepRequestToken = $state(0);
+  stepDirection: 1 | -1 = $state(1);
+  chatMatchCount = $state(0);
+  chatMatchIndex = $state(0);
   #searchTimer: ReturnType<typeof setTimeout> | null = null;
   #searchRequest = 0;
 
@@ -58,6 +62,32 @@ class AppStore {
     this.searchError = null;
     this.searchBusy = false;
     this.#searchRequest += 1;
+  }
+
+  requestStep(dir: 1 | -1) {
+    this.stepDirection = dir;
+    this.stepRequestToken += 1;
+  }
+
+  setChatMatches(count: number) {
+    this.chatMatchCount = count;
+
+    if (count === 0 || this.chatMatchIndex >= count) {
+      this.chatMatchIndex = 0;
+    }
+  }
+
+  chatPrev() {
+    if (this.chatMatchCount > 0) {
+      this.chatMatchIndex =
+        (this.chatMatchIndex - 1 + this.chatMatchCount) % this.chatMatchCount;
+    }
+  }
+
+  chatNext() {
+    if (this.chatMatchCount > 0) {
+      this.chatMatchIndex = (this.chatMatchIndex + 1) % this.chatMatchCount;
+    }
   }
 
   async runSearch(query: string) {

@@ -34,5 +34,5 @@ export const splitterSpec = defineLayoutSpec((ctx) => {
 });
 
 function belowOrTouchWorkspace(a: Parameters<typeof inside>[0], b: Parameters<typeof inside>[0]) {
-  return inside(a, b, { top: gte(48), bottom: gte(-2200) }, 'splitter starts below header');
+  return inside(a, b, { top: gte(40), bottom: gte(-2200) }, 'splitter starts below header');
 }

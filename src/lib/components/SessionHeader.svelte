@@ -74,9 +74,6 @@
 
 <style>
   .session-header {
-    position: sticky;
-    top: 0;
-    z-index: 4;
     display: grid;
     min-width: 0;
     border-bottom: 1px solid var(--border);

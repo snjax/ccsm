@@ -23,6 +23,7 @@ pub fn run() {
             commands::sessions::list_projects,
             commands::sessions::get_session,
             commands::sessions::get_session_meta,
+            commands::sessions::get_session_html,
             commands::sessions::get_session_markdown,
             commands::sessions::search,
         ])
