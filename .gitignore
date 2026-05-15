@@ -1,4 +1,11 @@
-
-# Dolt database files (added by bd init)
-.dolt/
-*.db
+target/
+**/target/
+dist/
+build/
+.svelte-kit/
+node_modules/
+src-tauri/gen/
+*.log
+.DS_Store
+.env
+.env.local

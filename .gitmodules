@@ -1,0 +1,3 @@
+[submodule "uilint"]
+	path = uilint
+	url = https://github.com/snjax/uilint
