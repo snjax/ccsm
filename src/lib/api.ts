@@ -1,4 +1,4 @@
-import type { Project, SessionMatch, SessionMeta } from './types';
+import type { Project, SessionMatch, SessionMeta, SessionRender } from './types';
 import { renderMarkdown } from './markdown';
 
 type MockShape = {
@@ -18,6 +18,10 @@ declare global {
 }
 
 const isTauri = () => typeof window !== 'undefined' && !!window.__TAURI_INTERNALS__;
+
+function countSections(html: string) {
+  return html.match(/<section\b/gi)?.length ?? 0;
+}
 
 async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (isTauri()) {
@@ -43,6 +47,13 @@ async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>): Promis
       }
       mockHtml ??= renderMarkdown(mock.markdown ?? '# Empty session\n\nNo content.');
       return mockHtml as unknown as T;
+    case 'get_session_render':
+    case 'get_session_render_tail':
+      if (mock.html) {
+        return { html: mock.html, section_count: countSections(mock.html), full: true } as T;
+      }
+      mockHtml ??= renderMarkdown(mock.markdown ?? '# Empty session\n\nNo content.');
+      return { html: mockHtml, section_count: countSections(mockHtml), full: true } as T;
     case 'search':
       return (mock.searchResults ?? []) as unknown as T;
     case 'spawn_resume':
@@ -58,6 +69,10 @@ export const api = {
   listProjects: (refresh = false) => invokeCmd<Project[]>('list_projects', { refresh }),
   getSessionMeta: (filePath: string) => invokeCmd<SessionMeta>('get_session_meta', { filePath }),
   getSessionHtml: (filePath: string) => invokeCmd<string>('get_session_html', { filePath }),
+  getSessionRender: (filePath: string) =>
+    invokeCmd<SessionRender>('get_session_render', { filePath }),
+  getSessionRenderTail: (filePath: string, fromSection: number) =>
+    invokeCmd<SessionRender>('get_session_render_tail', { filePath, fromSection }),
   getSessionMarkdown: (filePath: string) => invokeCmd<string>('get_session_markdown', { filePath }),
   search: (query: string) => invokeCmd<SessionMatch[]>('search', { query }),
   spawnResume: (sessionId: string, cwd: string) => invokeCmd<number>('spawn_resume', { sessionId, cwd }),

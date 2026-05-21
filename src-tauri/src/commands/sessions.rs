@@ -1,4 +1,5 @@
 use std::{
+    cmp::Ordering,
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
@@ -7,8 +8,8 @@ use std::{
 };
 
 use ccsm_parser::{
-    discover_projects, parse_session, parse_session_meta, render_html, render_markdown, MatchKind,
-    Project, SearchIndex, SessionMatch, SessionMeta,
+    discover_projects, parse_session, parse_session_meta, render_html_parts, render_markdown,
+    MatchKind, Project, RenderedHtml, SearchIndex, SessionMatch, SessionMeta,
 };
 use serde::Serialize;
 use tauri::State;
@@ -64,6 +65,18 @@ pub struct SessionMatchDto {
     pub snippet: Option<String>,
 }
 
+/// Serializable HTML render returned to the frontend.
+#[derive(Serialize, Clone)]
+pub struct SessionRender {
+    /// HTML to insert. For a full render this is head + all sections;
+    /// for a tail render this is only the new sections.
+    pub html: String,
+    /// Total number of message sections in the session right now.
+    pub section_count: usize,
+    /// True when `html` is a full document (head + sections), false when it is only a tail.
+    pub full: bool,
+}
+
 /// Shared parser state owned by the Tauri runtime.
 pub struct AppState {
     /// Claude Code projects root.
@@ -81,7 +94,7 @@ struct Inner {
 
 struct CachedRender {
     mtime_secs: i64,
-    html: Arc<String>,
+    html: Arc<RenderedHtml>,
 }
 
 impl AppState {
@@ -106,7 +119,7 @@ impl AppState {
         }
     }
 
-    fn refresh(&self) -> Result<(), String> {
+    pub(crate) fn refresh(&self) -> Result<(), String> {
         let projects = discover_projects(&self.root).map_err(|e| format!("{e}"))?;
         let index = SearchIndex::build(&projects);
         let mut guard = self
@@ -140,6 +153,13 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    pub(crate) fn snapshot_project_dtos(&self) -> Vec<ProjectDto> {
+        self.snapshot_projects()
+            .into_iter()
+            .map(to_project_dto)
+            .collect()
+    }
+
     fn search_via_index(&self, q: &str) -> Vec<SessionMatch> {
         self.inner
             .lock()
@@ -152,9 +172,9 @@ impl AppState {
         path: &Path,
         mtime_secs: i64,
         render: F,
-    ) -> Result<Arc<String>, String>
+    ) -> Result<Arc<RenderedHtml>, String>
     where
-        F: FnOnce(&Path) -> Result<String, String>,
+        F: FnOnce(&Path) -> Result<RenderedHtml, String>,
     {
         if let Some(html) = self
             .markdown_cache
@@ -181,6 +201,59 @@ impl AppState {
 
         Ok(html)
     }
+
+    /// Surgically re-parses one session file and patches the cached project list.
+    /// Returns true if the cached state actually changed.
+    pub fn apply_file_change(&self, path: &Path) -> bool {
+        let canonical_path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let project_dir = canonical_path
+            .parent()
+            .map(Path::to_path_buf)
+            .or_else(|| path.parent().map(Path::to_path_buf));
+
+        self.invalidate_render_cache(path);
+        self.invalidate_render_cache(&canonical_path);
+
+        let mut guard = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                eprintln!("ccsm: state poisoned while applying file change");
+                return false;
+            }
+        };
+
+        let changed = if !path.exists() && !canonical_path.exists() {
+            remove_session_from_projects(&mut guard.projects, path, &canonical_path)
+        } else {
+            let meta = match parse_session_meta(&canonical_path) {
+                Ok(meta) => meta,
+                Err(error) => {
+                    eprintln!(
+                        "ccsm: failed to parse changed session {}: {error}",
+                        canonical_path.display()
+                    );
+                    return false;
+                }
+            };
+            let Some(project_dir) = project_dir else {
+                return false;
+            };
+            upsert_session_into_projects(&mut guard.projects, project_dir, meta)
+        };
+
+        if changed {
+            guard.index = SearchIndex::build(&guard.projects);
+            guard.discovered_at = Instant::now();
+        }
+
+        changed
+    }
+
+    fn invalidate_render_cache(&self, path: &Path) {
+        if let Ok(mut cache) = self.markdown_cache.lock() {
+            cache.remove(path);
+        }
+    }
 }
 
 /// Lists discovered Claude Code projects and their session metadata.
@@ -195,11 +268,7 @@ pub fn list_projects(
         state.refresh_if_stale()?;
     }
 
-    Ok(state
-        .snapshot_projects()
-        .into_iter()
-        .map(to_project_dto)
-        .collect())
+    Ok(state.snapshot_project_dtos())
 }
 
 /// Returns parsed metadata for a single session file.
@@ -235,13 +304,75 @@ pub fn get_session_markdown(
 #[tauri::command]
 pub fn get_session_html(file_path: String, state: State<'_, AppState>) -> Result<String, String> {
     let path = validate_session_path(&file_path, &state.root)?;
-    let mtime_secs = file_mtime_secs(&path)?;
-    let html = state.cached_session_html(&path, mtime_secs, |path| {
-        let session = parse_session(path).map_err(|e| format!("{e}"))?;
-        Ok(render_html(&session))
-    })?;
+    let parts = cached_session_render_parts(&state, &path)?;
 
-    Ok((*html).clone())
+    Ok(full_html(&parts))
+}
+
+/// Full HTML render of a session, plus the current section count.
+#[tauri::command]
+pub fn get_session_render(
+    file_path: String,
+    state: State<'_, AppState>,
+) -> Result<SessionRender, String> {
+    let path = validate_session_path(&file_path, &state.root)?;
+    session_render(&path, &state)
+}
+
+/// Only the sections at index >= from_section. If from_section is past the
+/// current count, or 0, returns a full render (full = true) so the caller can replace.
+#[tauri::command]
+pub fn get_session_render_tail(
+    file_path: String,
+    from_section: usize,
+    state: State<'_, AppState>,
+) -> Result<SessionRender, String> {
+    let path = validate_session_path(&file_path, &state.root)?;
+    session_render_tail(&path, from_section, &state)
+}
+
+fn session_render(path: &Path, state: &AppState) -> Result<SessionRender, String> {
+    let parts = cached_session_render_parts(state, path)?;
+
+    Ok(SessionRender {
+        html: full_html(&parts),
+        section_count: parts.sections.len(),
+        full: true,
+    })
+}
+
+fn session_render_tail(
+    path: &Path,
+    from_section: usize,
+    state: &AppState,
+) -> Result<SessionRender, String> {
+    let parts = cached_session_render_parts(state, path)?;
+
+    if from_section == 0 || from_section >= parts.sections.len() {
+        return Ok(SessionRender {
+            html: full_html(&parts),
+            section_count: parts.sections.len(),
+            full: true,
+        });
+    }
+
+    Ok(SessionRender {
+        html: parts.sections[from_section..].concat(),
+        section_count: parts.sections.len(),
+        full: false,
+    })
+}
+
+fn cached_session_render_parts(state: &AppState, path: &Path) -> Result<Arc<RenderedHtml>, String> {
+    let mtime_secs = file_mtime_secs(path)?;
+    state.cached_session_html(path, mtime_secs, |path| {
+        let session = parse_session(path).map_err(|e| format!("{e}"))?;
+        Ok(render_html_parts(&session))
+    })
+}
+
+fn full_html(parts: &RenderedHtml) -> String {
+    format!("{}{}", parts.head, parts.sections.concat())
 }
 
 /// Searches discovered projects and session content.
@@ -291,6 +422,119 @@ fn file_mtime_secs(path: &Path) -> Result<i64, String> {
         .map_err(|_| "session file mtime is before UNIX epoch".to_string())?;
 
     i64::try_from(duration.as_secs()).map_err(|_| "session file mtime is too large".to_string())
+}
+
+fn upsert_session_into_projects(
+    projects: &mut Vec<Project>,
+    project_dir: PathBuf,
+    meta: SessionMeta,
+) -> bool {
+    let project_path = project_dir
+        .canonicalize()
+        .unwrap_or_else(|_| project_dir.clone());
+
+    if let Some(project) = projects
+        .iter_mut()
+        .find(|project| paths_match(&project.path, &project_path))
+    {
+        if let Some(existing) = project
+            .sessions
+            .iter_mut()
+            .find(|session| paths_match(&session.file_path, &meta.file_path))
+        {
+            if session_meta_same(existing, &meta) {
+                return false;
+            }
+            *existing = meta;
+        } else {
+            project.sessions.push(meta);
+        }
+
+        project.sessions.sort_by(compare_sessions);
+        project.cwd = project
+            .sessions
+            .first()
+            .and_then(|session| session.cwd.clone());
+        return true;
+    }
+
+    let encoded_name = project_path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let cwd = meta.cwd.clone();
+    projects.insert(
+        0,
+        Project {
+            path: project_path,
+            encoded_name,
+            cwd,
+            sessions: vec![meta],
+        },
+    );
+
+    true
+}
+
+fn remove_session_from_projects(
+    projects: &mut Vec<Project>,
+    path: &Path,
+    canonical_path: &Path,
+) -> bool {
+    let mut changed = false;
+    projects.retain_mut(|project| {
+        let original_len = project.sessions.len();
+        project.sessions.retain(|session| {
+            !paths_match(&session.file_path, path)
+                && !paths_match(&session.file_path, canonical_path)
+        });
+        if project.sessions.len() != original_len {
+            changed = true;
+            project.cwd = project
+                .sessions
+                .first()
+                .and_then(|session| session.cwd.clone());
+        }
+        !project.sessions.is_empty()
+    });
+    changed
+}
+
+fn paths_match(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn session_meta_same(left: &SessionMeta, right: &SessionMeta) -> bool {
+    left.id == right.id
+        && paths_match(&left.file_path, &right.file_path)
+        && left.title == right.title
+        && left.cwd == right.cwd
+        && left.started_at == right.started_at
+        && left.updated_at == right.updated_at
+        && left.message_count == right.message_count
+}
+
+fn compare_sessions(left: &SessionMeta, right: &SessionMeta) -> Ordering {
+    right
+        .updated_at
+        .cmp(&left.updated_at)
+        .then_with(|| right.started_at.cmp(&left.started_at))
+        .then_with(|| session_file_name(left).cmp(&session_file_name(right)))
+}
+
+fn session_file_name(session: &SessionMeta) -> String {
+    session
+        .file_path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 fn to_project_dto(project: Project) -> ProjectDto {
@@ -488,18 +732,141 @@ mod tests {
         let first = state
             .cached_session_html(&session, 123, |_| {
                 render_count.fetch_add(1, Ordering::SeqCst);
-                Ok("<h1>Session</h1>".to_string())
+                Ok(RenderedHtml {
+                    head: "<h1>Session</h1>".to_string(),
+                    sections: Vec::new(),
+                })
             })
             .expect("first render");
         let second = state
             .cached_session_html(&session, 123, |_| {
                 render_count.fetch_add(1, Ordering::SeqCst);
-                Ok("<h1>Changed</h1>".to_string())
+                Ok(RenderedHtml {
+                    head: "<h1>Changed</h1>".to_string(),
+                    sections: Vec::new(),
+                })
             })
             .expect("cached render");
 
-        assert_eq!(&**first, "<h1>Session</h1>");
-        assert_eq!(&**second, "<h1>Session</h1>");
+        assert_eq!(first.head, "<h1>Session</h1>");
+        assert_eq!(second.head, "<h1>Session</h1>");
         assert_eq!(render_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn apply_file_change_adds_session_to_existing_project() {
+        let temp = TempDir::new().expect("create temp dir");
+        let root = temp.path().join("root");
+        let project = root.join("project");
+        fs::create_dir_all(&project).expect("create project dir");
+        write_session(
+            &project.join("one.jsonl"),
+            &[
+                r#"{"type":"user","cwd":"/tmp/project","timestamp":"2026-02-27T15:28:15.962Z","message":{"role":"user","content":"one"}}"#,
+            ],
+        );
+        let state = AppState::new(root);
+        let new_session = project.join("two.jsonl");
+        write_session(
+            &new_session,
+            &[
+                r#"{"type":"user","cwd":"/tmp/project","timestamp":"2026-02-27T15:29:15.962Z","message":{"role":"user","content":"two"}}"#,
+            ],
+        );
+
+        assert!(state.apply_file_change(&new_session));
+        let projects = state.snapshot_projects();
+
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].sessions.len(), 2);
+    }
+
+    #[test]
+    fn apply_file_change_adds_brand_new_project() {
+        let temp = TempDir::new().expect("create temp dir");
+        let root = temp.path().join("root");
+        let project = root.join("project");
+        fs::create_dir_all(&project).expect("create project dir");
+        write_session(
+            &project.join("one.jsonl"),
+            &[
+                r#"{"type":"user","cwd":"/tmp/project","timestamp":"2026-02-27T15:28:15.962Z","message":{"role":"user","content":"one"}}"#,
+            ],
+        );
+        let state = AppState::new(root.clone());
+        let new_project = root.join("new-project");
+        fs::create_dir_all(&new_project).expect("create new project dir");
+        let new_session = new_project.join("new.jsonl");
+        write_session(
+            &new_session,
+            &[
+                r#"{"type":"user","cwd":"/tmp/new","timestamp":"2026-02-27T15:30:15.962Z","message":{"role":"user","content":"new"}}"#,
+            ],
+        );
+
+        assert!(state.apply_file_change(&new_session));
+        let projects = state.snapshot_projects();
+
+        assert_eq!(projects.len(), 2);
+        assert_eq!(projects[0].encoded_name, "new-project");
+        assert_eq!(projects[0].sessions.len(), 1);
+    }
+
+    #[test]
+    fn apply_file_change_removes_deleted_session() {
+        let temp = TempDir::new().expect("create temp dir");
+        let root = temp.path().join("root");
+        let project = root.join("project");
+        fs::create_dir_all(&project).expect("create project dir");
+        let first = project.join("one.jsonl");
+        let second = project.join("two.jsonl");
+        write_session(
+            &first,
+            &[
+                r#"{"type":"user","cwd":"/tmp/project","timestamp":"2026-02-27T15:28:15.962Z","message":{"role":"user","content":"one"}}"#,
+            ],
+        );
+        write_session(
+            &second,
+            &[
+                r#"{"type":"user","cwd":"/tmp/project","timestamp":"2026-02-27T15:29:15.962Z","message":{"role":"user","content":"two"}}"#,
+            ],
+        );
+        let state = AppState::new(root);
+        fs::remove_file(&second).expect("remove session");
+
+        assert!(state.apply_file_change(&second));
+        let projects = state.snapshot_projects();
+
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].sessions.len(), 1);
+        assert!(paths_match(&projects[0].sessions[0].file_path, &first));
+    }
+
+    #[test]
+    fn session_render_tail_returns_incremental_sections() {
+        let temp = TempDir::new().expect("create temp dir");
+        let root = temp.path().join("root");
+        let project = root.join("project");
+        fs::create_dir_all(&project).expect("create project dir");
+        let session = project.join("session.jsonl");
+        write_session(
+            &session,
+            &[
+                r#"{"type":"user","cwd":"/tmp/project","timestamp":"2026-02-27T15:28:15.962Z","message":{"role":"user","content":"one"}}"#,
+                r#"{"type":"assistant","timestamp":"2026-02-27T15:29:15.962Z","message":{"role":"assistant","content":[{"type":"text","text":"two"}]}}"#,
+            ],
+        );
+        let state = AppState::new(root);
+        let full = session_render(&session, &state).expect("full render");
+
+        let tail =
+            session_render_tail(&session, full.section_count - 1, &state).expect("tail render");
+        let replacement = session_render_tail(&session, 0, &state).expect("replacement render");
+
+        assert_eq!(tail.html.matches("<section").count(), 1);
+        assert!(!tail.full);
+        assert_eq!(tail.section_count, full.section_count);
+        assert!(replacement.full);
     }
 }

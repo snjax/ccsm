@@ -16,6 +16,8 @@ serde_json = "1"
 anyhow = "1"
 uuid = { version = "1", features = ["v4"] }
 ccsm-parser = { path = "../crates/ccsm-parser" }
+notify = "7"
+notify-debouncer-full = "0.4"
 
 [dev-dependencies]
 tempfile = "3"

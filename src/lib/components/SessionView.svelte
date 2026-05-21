@@ -12,19 +12,22 @@
   let loadError = $state<string | null>(null);
   let resumeBusy = $state(false);
   let retryToken = $state(0);
+  let renderedSectionCount = $state(0);
   let lastStepToken = appStore.stepRequestToken;
 
   $effect(() => {
     const path = session.file_path;
     retryToken;
     html = null;
+    renderedSectionCount = 0;
     loadError = null;
 
     api
-      .getSessionHtml(path)
-      .then((renderedHtml) => {
+      .getSessionRender(path)
+      .then((rendered) => {
         if (session.file_path === path) {
-          html = renderedHtml;
+          html = rendered.html;
+          renderedSectionCount = rendered.section_count;
         }
       })
       .catch((error: unknown) => {
@@ -32,6 +35,38 @@
           loadError = errorMessage(error);
         }
       });
+  });
+
+  $effect(() => {
+    const token = appStore.sessionChangedToken;
+    const changedPath = appStore.changedSessionPath;
+    const path = session.file_path;
+
+    if (token === 0 || changedPath !== path || html === null) {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      const fromSection = renderedSectionCount;
+
+      api
+        .getSessionRenderTail(path, fromSection)
+        .then((rendered) => {
+          if (session.file_path !== path) {
+            return;
+          }
+
+          html = rendered.full ? rendered.html : (html ?? '') + rendered.html;
+          renderedSectionCount = rendered.section_count;
+        })
+        .catch((error: unknown) => {
+          if (session.file_path === path) {
+            loadError = errorMessage(error);
+          }
+        });
+    }, 250);
+
+    return () => clearTimeout(timer);
   });
 
   $effect(() => {

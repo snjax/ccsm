@@ -36,18 +36,32 @@ pub fn render_markdown(session: &Session) -> String {
 /// Renders a parsed Claude Code session as HTML.
 #[must_use]
 pub fn render_html(session: &Session) -> String {
-    let mut output = String::new();
+    let parts = render_html_parts(session);
+    format!("{}{}", parts.head, parts.sections.concat())
+}
 
-    push_html_header(&mut output, session);
-    highlight::push_stylesheet(&mut output);
+/// The HTML rendering of a session, split so callers can append incrementally.
+#[derive(Debug, Clone)]
+pub struct RenderedHtml {
+    /// The `<header>` + embedded `<style>` prelude (everything before message sections).
+    pub head: String,
+    /// One HTML string per rendered message `<section>` (role classification already applied).
+    pub sections: Vec<String>,
+}
 
+/// Renders a session into head + per-section HTML.
+#[must_use]
+pub fn render_html_parts(session: &Session) -> RenderedHtml {
+    let mut head = String::new();
+    let mut sections = Vec::new();
+
+    push_html_header(&mut head, session);
+    highlight::push_stylesheet(&mut head);
     for message in &session.messages {
-        if let Some(rendered) = render_html_message(message) {
-            output.push_str(&rendered);
-        }
+        sections.extend(render_html_message(message));
     }
 
-    output
+    RenderedHtml { head, sections }
 }
 
 fn push_html_header(output: &mut String, session: &Session) {
@@ -92,15 +106,9 @@ fn push_html_meta_item(output: &mut String, term: &str, value: &str) {
     output.push_str("</dd>");
 }
 
-fn render_html_message(message: &Message) -> Option<String> {
+fn render_html_message(message: &Message) -> Vec<String> {
     let segments = classify_message(message);
-    (!segments.is_empty()).then(|| {
-        segments
-            .iter()
-            .map(render_html_segment)
-            .collect::<Vec<_>>()
-            .join("")
-    })
+    segments.iter().map(render_html_segment).collect()
 }
 
 fn render_html_segment(segment: &Segment) -> String {
@@ -915,6 +923,77 @@ mod tests {
 
         assert!(html.contains("<section class=\"msg msg-user\">"));
         assert!(html.contains("<div class=\"msg-body\"><p>Hello</p>"));
+    }
+
+    #[test]
+    fn render_html_parts_concat_equals_render_html() {
+        let session = session(vec![
+            Message::User(UserMessage {
+                uuid: None,
+                parent_uuid: None,
+                session_id: None,
+                cwd: None,
+                git_branch: None,
+                version: None,
+                timestamp: None,
+                content: UserContent::Text("Hello".to_owned()),
+            }),
+            Message::Assistant(AssistantMessage {
+                uuid: None,
+                parent_uuid: None,
+                session_id: None,
+                cwd: None,
+                timestamp: None,
+                model: None,
+                content: vec![ContentBlock::Text {
+                    text: "Hi".to_owned(),
+                }],
+            }),
+        ]);
+
+        let parts = render_html_parts(&session);
+        let joined = format!("{}{}", parts.head, parts.sections.concat());
+
+        assert_eq!(joined, render_html(&session));
+    }
+
+    #[test]
+    fn render_html_parts_section_count() {
+        let parts = render_html_parts(&session(vec![
+            Message::User(UserMessage {
+                uuid: None,
+                parent_uuid: None,
+                session_id: None,
+                cwd: None,
+                git_branch: None,
+                version: None,
+                timestamp: None,
+                content: UserContent::Text("First".to_owned()),
+            }),
+            Message::Assistant(AssistantMessage {
+                uuid: None,
+                parent_uuid: None,
+                session_id: None,
+                cwd: None,
+                timestamp: None,
+                model: None,
+                content: vec![ContentBlock::Text {
+                    text: "Answer".to_owned(),
+                }],
+            }),
+            Message::User(UserMessage {
+                uuid: None,
+                parent_uuid: None,
+                session_id: None,
+                cwd: None,
+                git_branch: None,
+                version: None,
+                timestamp: None,
+                content: UserContent::Text("Second".to_owned()),
+            }),
+        ]));
+
+        assert_eq!(parts.sections.len(), 3);
     }
 
     #[test]

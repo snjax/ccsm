@@ -5,11 +5,38 @@
   import SidebarTree from '$lib/components/SidebarTree.svelte';
   import SessionView from '$lib/components/SessionView.svelte';
   import { api } from '$lib/api';
+  import { subscribeLiveUpdates } from '$lib/events';
   import { appStore } from '$lib/stores.svelte';
   import type { SessionMeta } from '$lib/types';
 
   onMount(() => {
-    void loadProjects(false);
+    let unsub: (() => void) | null = null;
+    let active = true;
+
+    void (async () => {
+      await loadProjects(false);
+
+      if (!active) {
+        return;
+      }
+
+      unsub = await subscribeLiveUpdates({
+        onProjectsChanged: (projects) => appStore.mergeProjects(projects),
+        onSessionChanged: (filePath) => appStore.notifySessionChanged(filePath)
+      });
+
+      if (active && typeof window !== 'undefined' && window.__TAURI_INTERNALS__) {
+        appStore.liveUpdatesActive = true;
+      } else {
+        unsub();
+      }
+    })();
+
+    return () => {
+      active = false;
+      appStore.liveUpdatesActive = false;
+      unsub?.();
+    };
   });
 
   async function loadProjects(refresh: boolean) {

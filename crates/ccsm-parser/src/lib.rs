@@ -16,7 +16,7 @@ pub use message::{
     AssistantMessage, ContentBlock, Message, RawLine, SummaryMessage, SystemMessage, UserContent,
     UserMessage,
 };
-pub use render::{render_html, render_markdown};
+pub use render::{render_html, render_html_parts, render_markdown, RenderedHtml};
 pub use search::{MatchKind, SearchIndex, SessionMatch};
 pub use session::{parse_session, parse_session_meta, Session, SessionMeta};
 

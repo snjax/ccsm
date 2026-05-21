@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { tick } from 'svelte';
+
   type Props = {
     html: string;
     query?: string;
@@ -19,8 +21,10 @@
     onNext
   }: Props = $props();
 
-  let highlightedHtml = $state('');
   let article: HTMLElement | undefined = $state();
+  let content: HTMLDivElement | undefined = $state();
+  let prevHtml = '';
+  let newSinceScroll = $state(0);
   let lastScrollKey = '';
 
   const counterText = $derived(
@@ -29,27 +33,82 @@
 
   $effect(() => {
     const source = html;
-    const needle = query;
+    const target = content;
 
-    if (!needle) {
-      highlightedHtml = source;
-      onMatchesChange?.(0);
+    if (!target) {
+      return;
+    }
+
+    const scrollContainer = getScrollContainer();
+    const wasAtBottom = isAtBottom(scrollContainer);
+    const isAppend = prevHtml.length > 0 && source.startsWith(prevHtml);
+
+    if (isAppend) {
+      const fragment = source.slice(prevHtml.length);
+
+      if (fragment) {
+        appendHtml(target, fragment);
+        prevHtml = source;
+        applySearch();
+        updateActiveMatch(query, activeIndex, wasAtBottom);
+
+        void tick().then(() => {
+          if (wasAtBottom && scrollContainer) {
+            scrollContainer.scrollTop = scrollContainer.scrollHeight;
+          } else if (!wasAtBottom) {
+            newSinceScroll += countSections(fragment);
+          }
+        });
+      }
+
+      return;
+    }
+
+    target.innerHTML = source;
+    prevHtml = source;
+    newSinceScroll = 0;
+    lastScrollKey = '';
+    applySearch();
+    updateActiveMatch(query, activeIndex);
+  });
+
+  $effect(() => {
+    const needle = query;
+    const index = activeIndex;
+    const target = content;
+
+    if (!target) {
       return;
     }
 
     const timer = setTimeout(() => {
-      const result = highlightHtml(source, needle);
-      highlightedHtml = result.html;
-      onMatchesChange?.(result.count);
+      applySearch();
+      updateActiveMatch(needle, index);
     }, 120);
 
     return () => clearTimeout(timer);
   });
 
   $effect(() => {
-    highlightedHtml;
-    const needle = query;
-    const index = activeIndex;
+    query;
+    activeIndex;
+    updateActiveMatch(query, activeIndex);
+  });
+
+  $effect(() => {
+    article;
+    const scrollContainer = getScrollContainer();
+
+    if (!scrollContainer) {
+      return;
+    }
+
+    scrollContainer.addEventListener('scroll', onScroll, { passive: true });
+
+    return () => scrollContainer.removeEventListener('scroll', onScroll);
+  });
+
+  function updateActiveMatch(needle: string, index: number, shouldScroll = true) {
     const marks = article?.querySelectorAll('mark.search-hit') ?? [];
 
     for (const mark of marks) {
@@ -67,25 +126,38 @@
     active.classList.add('active');
 
     const scrollKey = `${needle}\u0000${index}\u0000${marks.length}`;
-    if (scrollKey !== lastScrollKey) {
+    if (shouldScroll && scrollKey !== lastScrollKey) {
       lastScrollKey = scrollKey;
       active.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
-  });
+  }
 
-  function highlightHtml(source: string, needle: string) {
-    if (!needle || typeof DOMParser === 'undefined') {
-      return { html: source, count: 0 };
+  function applySearch() {
+    const target = content;
+
+    if (!target) {
+      onMatchesChange?.(0);
+      return;
     }
 
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(source, 'text/html');
-    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, {
+    clearMarks(target);
+
+    const needle = query.trim();
+    if (!needle) {
+      onMatchesChange?.(0);
+      return;
+    }
+
+    onMatchesChange?.(highlightElement(target, needle));
+  }
+
+  function highlightElement(root: HTMLElement, needle: string) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         const parent = node.parentElement;
         const tag = parent?.tagName.toLowerCase();
 
-        if (tag === 'script' || tag === 'style') {
+        if (tag === 'script' || tag === 'style' || tag === 'mark') {
           return NodeFilter.FILTER_REJECT;
         }
 
@@ -107,7 +179,7 @@
     for (const textNode of textNodes) {
       const text = textNode.data;
       const foldedText = text.toLowerCase();
-      const fragment = doc.createDocumentFragment();
+      const fragment = document.createDocumentFragment();
       let cursor = 0;
       let matchAt = foldedText.indexOf(foldedNeedle, cursor);
 
@@ -120,7 +192,7 @@
           fragment.append(text.slice(cursor, matchAt));
         }
 
-        const mark = doc.createElement('mark');
+        const mark = document.createElement('mark');
         mark.className = 'search-hit';
         mark.textContent = text.slice(matchAt, matchAt + needle.length);
         fragment.append(mark);
@@ -137,7 +209,51 @@
       textNode.replaceWith(fragment);
     }
 
-    return { html: doc.body.innerHTML, count };
+    return count;
+  }
+
+  function clearMarks(root: HTMLElement) {
+    const marks = Array.from(root.querySelectorAll('mark.search-hit'));
+
+    for (const mark of marks) {
+      mark.replaceWith(document.createTextNode(mark.textContent ?? ''));
+    }
+
+    root.normalize();
+  }
+
+  function appendHtml(target: HTMLElement, fragmentHtml: string) {
+    const template = document.createElement('template');
+    template.innerHTML = fragmentHtml;
+    target.append(template.content);
+  }
+
+  function countSections(source: string) {
+    return source.match(/<section\b/gi)?.length ?? 1;
+  }
+
+  function getScrollContainer() {
+    return article?.closest<HTMLElement>('.body') ?? null;
+  }
+
+  function isAtBottom(container: HTMLElement | null) {
+    if (!container) {
+      return true;
+    }
+
+    return container.scrollTop + container.clientHeight >= container.scrollHeight - 80;
+  }
+
+  function scrollToBottom() {
+    const scrollContainer = getScrollContainer();
+    scrollContainer?.scrollTo({ top: scrollContainer.scrollHeight, behavior: 'smooth' });
+    newSinceScroll = 0;
+  }
+
+  function onScroll() {
+    if (isAtBottom(getScrollContainer())) {
+      newSinceScroll = 0;
+    }
   }
 </script>
 
@@ -167,7 +283,17 @@
     </div>
   {/if}
 
-  <div class="content">{@html highlightedHtml || html}</div>
+  <div class="content" bind:this={content}></div>
+  {#if newSinceScroll > 0}
+    <button
+      class="new-pill"
+      type="button"
+      data-testid="new-messages-pill"
+      onclick={scrollToBottom}
+    >
+      ↓ {newSinceScroll} new
+    </button>
+  {/if}
 </article>
 
 <style>
@@ -182,6 +308,33 @@
 
   .content {
     padding: var(--sp-5) var(--sp-6);
+  }
+
+  .new-pill {
+    position: fixed;
+    right: var(--sp-5);
+    bottom: var(--sp-5);
+    z-index: 5;
+    border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+    border-radius: 999px;
+    background: var(--accent);
+    box-shadow: var(--shadow-sm);
+    color: white;
+    cursor: pointer;
+    font: inherit;
+    font-size: 0.78rem;
+    font-weight: 750;
+    line-height: 1;
+    padding: 0.55rem 0.8rem;
+  }
+
+  .new-pill:hover {
+    background: color-mix(in srgb, var(--accent) 88%, black);
+  }
+
+  .new-pill:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 
   .markdown :global(*) {

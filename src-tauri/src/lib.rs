@@ -1,5 +1,6 @@
 mod commands;
 mod terminal;
+mod watcher;
 
 use commands::sessions::AppState;
 use std::path::PathBuf;
@@ -17,6 +18,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .manage(state)
+        .setup(|app| {
+            watcher::spawn(app.handle().clone());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             parser_version,
             commands::resume::spawn_resume,
@@ -24,6 +29,8 @@ pub fn run() {
             commands::sessions::get_session,
             commands::sessions::get_session_meta,
             commands::sessions::get_session_html,
+            commands::sessions::get_session_render,
+            commands::sessions::get_session_render_tail,
             commands::sessions::get_session_markdown,
             commands::sessions::search,
         ])

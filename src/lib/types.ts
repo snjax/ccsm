@@ -15,6 +15,12 @@ export type SessionMeta = {
   message_count: number;
 };
 
+export type SessionRender = {
+  html: string;
+  section_count: number;
+  full: boolean;
+};
+
 export type SessionMatch = {
   session: SessionMeta;
   project_path: string;
