@@ -1,8 +1,8 @@
 use std::{
     cmp::Ordering,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant, UNIX_EPOCH},
 };
@@ -246,6 +246,8 @@ impl AppState {
         };
 
         if changed {
+            dedup_projects(&mut guard.projects);
+            guard.projects.sort_by(compare_projects);
             guard.index = SearchIndex::build(&guard.projects);
             guard.discovered_at = Instant::now();
         }
@@ -480,6 +482,51 @@ fn upsert_session_into_projects(
     true
 }
 
+fn dedup_projects(projects: &mut Vec<Project>) -> bool {
+    let original_project_count = projects.len();
+    let original_session_count: usize = projects.iter().map(|project| project.sessions.len()).sum();
+    let mut merged: Vec<Project> = Vec::with_capacity(projects.len());
+    let mut seen = HashMap::<PathBuf, usize>::new();
+
+    for mut project in std::mem::take(projects) {
+        dedup_project_sessions(&mut project);
+        let key = canonical_or_lexical(&project.path);
+
+        if let Some(&index) = seen.get(&key) {
+            merged[index].sessions.extend(project.sessions);
+            dedup_project_sessions(&mut merged[index]);
+        } else {
+            project.sessions.sort_by(compare_sessions);
+            project.cwd = project
+                .sessions
+                .first()
+                .and_then(|session| session.cwd.clone());
+            seen.insert(key, merged.len());
+            merged.push(project);
+        }
+    }
+
+    let deduped_session_count: usize = merged.iter().map(|project| project.sessions.len()).sum();
+    *projects = merged;
+
+    projects.len() != original_project_count || deduped_session_count != original_session_count
+}
+
+fn dedup_project_sessions(project: &mut Project) -> bool {
+    let original_len = project.sessions.len();
+    let mut seen = HashSet::<PathBuf>::new();
+    project
+        .sessions
+        .retain(|session| seen.insert(canonical_or_lexical(&session.file_path)));
+    project.sessions.sort_by(compare_sessions);
+    project.cwd = project
+        .sessions
+        .first()
+        .and_then(|session| session.cwd.clone());
+
+    project.sessions.len() != original_len
+}
+
 fn remove_session_from_projects(
     projects: &mut Vec<Project>,
     path: &Path,
@@ -511,8 +558,32 @@ fn paths_match(left: &Path, right: &Path) -> bool {
 
     match (left.canonicalize(), right.canonicalize()) {
         (Ok(left), Ok(right)) => left == right,
-        _ => false,
+        _ => lexical_normalize(left) == lexical_normalize(right),
     }
+}
+
+fn canonical_or_lexical(path: &Path) -> PathBuf {
+    path.canonicalize()
+        .unwrap_or_else(|_| lexical_normalize(path))
+}
+
+fn lexical_normalize(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            Component::Normal(part) => normalized.push(part),
+            Component::RootDir | Component::Prefix(_) => normalized.push(component.as_os_str()),
+        }
+    }
+
+    normalized
 }
 
 fn session_meta_same(left: &SessionMeta, right: &SessionMeta) -> bool {
@@ -531,6 +602,23 @@ fn compare_sessions(left: &SessionMeta, right: &SessionMeta) -> Ordering {
         .cmp(&left.updated_at)
         .then_with(|| right.started_at.cmp(&left.started_at))
         .then_with(|| session_file_name(left).cmp(&session_file_name(right)))
+}
+
+fn compare_projects(left: &Project, right: &Project) -> Ordering {
+    let left_recent = left
+        .sessions
+        .iter()
+        .filter_map(|session| session.updated_at.or(session.started_at))
+        .max();
+    let right_recent = right
+        .sessions
+        .iter()
+        .filter_map(|session| session.updated_at.or(session.started_at))
+        .max();
+
+    right_recent
+        .cmp(&left_recent)
+        .then_with(|| left.encoded_name.cmp(&right.encoded_name))
 }
 
 fn session_file_name(session: &SessionMeta) -> String {
@@ -581,7 +669,7 @@ mod tests {
     use std::{
         fs::{self, File},
         io::Write,
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::atomic::{AtomicUsize, Ordering as AtomicOrdering},
     };
 
     use ccsm_parser::{parse_session_meta, MatchKind, Project, SessionMatch};
@@ -594,6 +682,43 @@ mod tests {
         let mut file = File::create(path).expect("create session file");
         for line in lines {
             writeln!(file, "{line}").expect("write session line");
+        }
+    }
+
+    fn write_titled_session(path: &Path, cwd: &str, title: &str, timestamp: &str) {
+        write_session(
+            path,
+            &[&format!(
+                r#"{{"type":"user","cwd":"{cwd}","timestamp":"{timestamp}","message":{{"role":"user","content":"{title}"}}}}"#
+            )],
+        );
+    }
+
+    fn project_names(projects: &[Project]) -> Vec<String> {
+        projects
+            .iter()
+            .map(|project| project.encoded_name.clone())
+            .collect()
+    }
+
+    fn assert_projects_sorted_by_recency(projects: &[Project]) {
+        assert!(
+            projects
+                .windows(2)
+                .all(|pair| compare_projects(&pair[0], &pair[1]) != Ordering::Greater),
+            "projects should be sorted by recency: {:?}",
+            project_names(projects)
+        );
+    }
+
+    fn assert_no_duplicate_project_paths(projects: &[Project]) {
+        let mut seen = HashSet::new();
+        for project in projects {
+            assert!(
+                seen.insert(canonical_or_lexical(&project.path)),
+                "duplicate project path: {}",
+                project.path.display()
+            );
         }
     }
 
@@ -735,7 +860,7 @@ mod tests {
 
         let first = state
             .cached_session_html(&session, 123, |_| {
-                render_count.fetch_add(1, Ordering::SeqCst);
+                render_count.fetch_add(1, AtomicOrdering::SeqCst);
                 Ok(RenderedHtml {
                     head: "<h1>Session</h1>".to_string(),
                     sections: Vec::new(),
@@ -744,7 +869,7 @@ mod tests {
             .expect("first render");
         let second = state
             .cached_session_html(&session, 123, |_| {
-                render_count.fetch_add(1, Ordering::SeqCst);
+                render_count.fetch_add(1, AtomicOrdering::SeqCst);
                 Ok(RenderedHtml {
                     head: "<h1>Changed</h1>".to_string(),
                     sections: Vec::new(),
@@ -754,7 +879,7 @@ mod tests {
 
         assert_eq!(first.head, "<h1>Session</h1>");
         assert_eq!(second.head, "<h1>Session</h1>");
-        assert_eq!(render_count.load(Ordering::SeqCst), 1);
+        assert_eq!(render_count.load(AtomicOrdering::SeqCst), 1);
     }
 
     #[test]
@@ -783,6 +908,120 @@ mod tests {
 
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].sessions.len(), 2);
+    }
+
+    #[test]
+    fn apply_file_change_resorts_projects_by_recency() {
+        let temp = TempDir::new().expect("create temp dir");
+        let root = temp.path().join("root");
+        let oldest = root.join("oldest");
+        let middle = root.join("middle");
+        let newest = root.join("newest");
+        fs::create_dir_all(&oldest).expect("create oldest project dir");
+        fs::create_dir_all(&middle).expect("create middle project dir");
+        fs::create_dir_all(&newest).expect("create newest project dir");
+        write_titled_session(
+            &oldest.join("one.jsonl"),
+            "/tmp/oldest",
+            "oldest",
+            "2026-02-27T15:28:15.962Z",
+        );
+        write_titled_session(
+            &middle.join("one.jsonl"),
+            "/tmp/middle",
+            "middle",
+            "2026-02-27T15:29:15.962Z",
+        );
+        write_titled_session(
+            &newest.join("one.jsonl"),
+            "/tmp/newest",
+            "newest",
+            "2026-02-27T15:30:15.962Z",
+        );
+        let state = AppState::new(root);
+        assert_eq!(
+            project_names(&state.snapshot_projects()),
+            ["newest", "middle", "oldest"]
+        );
+
+        let new_session = oldest.join("two.jsonl");
+        write_titled_session(
+            &new_session,
+            "/tmp/oldest",
+            "oldest updated",
+            "2026-02-27T15:31:15.962Z",
+        );
+
+        assert!(state.apply_file_change(&new_session));
+        let projects = state.snapshot_projects();
+
+        assert_eq!(project_names(&projects), ["oldest", "newest", "middle"]);
+        assert_projects_sorted_by_recency(&projects);
+    }
+
+    #[test]
+    fn apply_file_change_never_duplicates_project() {
+        let temp = TempDir::new().expect("create temp dir");
+        let root = temp.path().join("root");
+        let project = root.join("project");
+        fs::create_dir_all(&project).expect("create project dir");
+        let first = project.join("one.jsonl");
+        write_titled_session(&first, "/tmp/project", "one", "2026-02-27T15:28:15.962Z");
+        let state = AppState::new(root);
+
+        assert!(!state.apply_file_change(&first));
+        assert!(!state.apply_file_change(&first));
+
+        let second = project.join("two.jsonl");
+        write_titled_session(&second, "/tmp/project", "two", "2026-02-27T15:29:15.962Z");
+        assert!(state.apply_file_change(&second));
+
+        write_titled_session(
+            &first,
+            "/tmp/project",
+            "one updated",
+            "2026-02-27T15:30:15.962Z",
+        );
+        assert!(state.apply_file_change(&first));
+
+        let projects = state.snapshot_projects();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].sessions.len(), 2);
+        assert_no_duplicate_project_paths(&projects);
+    }
+
+    #[test]
+    fn dedup_projects_merges_collisions() {
+        let temp = TempDir::new().expect("create temp dir");
+        let project_dir = temp.path().join("project");
+        fs::create_dir_all(&project_dir).expect("create project dir");
+        let first = project_dir.join("one.jsonl");
+        let second = project_dir.join("two.jsonl");
+        write_titled_session(&first, "/tmp/project", "one", "2026-02-27T15:28:15.962Z");
+        write_titled_session(&second, "/tmp/project", "two", "2026-02-27T15:29:15.962Z");
+        let first_meta = parse_session_meta(&first).expect("parse first meta");
+        let second_meta = parse_session_meta(&second).expect("parse second meta");
+        let mut projects = vec![
+            Project {
+                path: project_dir.clone(),
+                encoded_name: "project".to_string(),
+                cwd: Some(PathBuf::from("/tmp/project")),
+                sessions: vec![first_meta.clone()],
+            },
+            Project {
+                path: project_dir.join("."),
+                encoded_name: "project".to_string(),
+                cwd: Some(PathBuf::from("/tmp/project")),
+                sessions: vec![second_meta, first_meta],
+            },
+        ];
+
+        assert!(dedup_projects(&mut projects));
+
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].sessions.len(), 2);
+        assert!(paths_match(&projects[0].sessions[0].file_path, &second));
+        assert!(paths_match(&projects[0].sessions[1].file_path, &first));
     }
 
     #[test]
@@ -845,6 +1084,22 @@ mod tests {
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].sessions.len(), 1);
         assert!(paths_match(&projects[0].sessions[0].file_path, &first));
+    }
+
+    #[test]
+    fn paths_match_handles_canonicalize_failure() {
+        let temp = TempDir::new().expect("create temp dir");
+        let missing = temp.path().join("missing").join("session.jsonl");
+        let lexical = temp
+            .path()
+            .join("missing")
+            .join(".")
+            .join("nested")
+            .join("..")
+            .join("session.jsonl");
+
+        assert!(paths_match(&missing, &missing));
+        assert!(paths_match(&missing, &lexical));
     }
 
     #[test]

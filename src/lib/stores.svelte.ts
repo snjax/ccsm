@@ -1,42 +1,33 @@
 import { api } from './api';
 import type { Project, SessionMatch, SessionMeta } from './types';
 
-export function mergeProjectLists(current: Project[], incoming: Project[]) {
-  const incomingByPath = new Map(incoming.map((project) => [project.path, project]));
-  const currentByPath = new Set(current.map((project) => project.path));
+export function mergeProjectLists(current: Project[], incoming: Project[]): Project[] {
+  const currentByPath = mapFirstBy(current, (project) => project.path);
+  const seen = new Set<string>();
   const next: Project[] = [];
-  let changed = false;
 
   for (const project of incoming) {
-    if (!currentByPath.has(project.path)) {
-      next.push(project);
-      changed = true;
-    }
-  }
-
-  for (const project of current) {
-    const incomingProject = incomingByPath.get(project.path);
-
-    if (!incomingProject) {
-      changed = true;
+    if (seen.has(project.path)) {
       continue;
     }
 
-    const merged = mergeProject(project, incomingProject);
-    next.push(merged);
-
-    if (merged !== project) {
-      changed = true;
-    }
+    seen.add(project.path);
+    const currentProject = currentByPath.get(project.path);
+    next.push(currentProject ? mergeProject(currentProject, project) : cloneProject(project));
   }
 
-  return changed ? next : current;
+  return sameReferenceList(current, next) ? current : next;
 }
 
-function mergeProject(current: Project, incoming: Project) {
+function mergeProject(current: Project, incoming: Project): Project {
   const mergedSessions = mergeSessions(current.sessions, incoming.sessions);
 
-  if (current.cwd === incoming.cwd && mergedSessions === current.sessions) {
+  if (
+    current.path === incoming.path &&
+    current.encoded_name === incoming.encoded_name &&
+    current.cwd === incoming.cwd &&
+    mergedSessions === current.sessions
+  ) {
     return current;
   }
 
@@ -46,36 +37,79 @@ function mergeProject(current: Project, incoming: Project) {
   };
 }
 
-function mergeSessions(current: SessionMeta[], incoming: SessionMeta[]) {
-  const incomingByPath = new Map(incoming.map((session) => [session.file_path, session]));
-  const currentByPath = new Set(current.map((session) => session.file_path));
+function cloneProject(project: Project): Project {
+  return {
+    ...project,
+    sessions: dedupSessions(project.sessions)
+  };
+}
+
+export function mergeSessions(current: SessionMeta[], incoming: SessionMeta[]): SessionMeta[] {
+  const currentByPath = mapFirstBy(current, (session) => session.file_path);
+  const seen = new Set<string>();
   const next: SessionMeta[] = [];
-  let changed = false;
 
   for (const session of incoming) {
-    if (!currentByPath.has(session.file_path)) {
-      next.push(session);
-      changed = true;
-    }
-  }
-
-  for (const session of current) {
-    const incomingSession = incomingByPath.get(session.file_path);
-
-    if (!incomingSession) {
-      changed = true;
+    if (seen.has(session.file_path)) {
       continue;
     }
 
-    const merged = sessionsEqual(session, incomingSession) ? session : incomingSession;
-    next.push(merged);
+    seen.add(session.file_path);
+    const currentSession = currentByPath.get(session.file_path);
+    next.push(currentSession && sessionsEqual(currentSession, session) ? currentSession : session);
+  }
 
-    if (merged !== session) {
-      changed = true;
+  return sameReferenceList(current, next) ? current : next;
+}
+
+export function dedupSessions(sessions: SessionMeta[]): SessionMeta[] {
+  const seen = new Set<string>();
+  const deduped: SessionMeta[] = [];
+
+  for (const session of sessions) {
+    if (seen.has(session.file_path)) {
+      continue;
+    }
+
+    seen.add(session.file_path);
+    deduped.push(session);
+  }
+
+  return sameReferenceList(sessions, deduped) ? sessions : deduped;
+}
+
+export function dedupProjects(projects: Project[]): Project[] {
+  const seen = new Set<string>();
+  const deduped: Project[] = [];
+
+  for (const project of projects) {
+    if (seen.has(project.path)) {
+      continue;
+    }
+
+    seen.add(project.path);
+    const sessions = dedupSessions(project.sessions);
+    deduped.push(sessions === project.sessions ? project : { ...project, sessions });
+  }
+
+  return sameReferenceList(projects, deduped) ? projects : deduped;
+}
+
+function mapFirstBy<T>(items: T[], keyFor: (item: T) => string): Map<string, T> {
+  const map = new Map<string, T>();
+
+  for (const item of items) {
+    const key = keyFor(item);
+    if (!map.has(key)) {
+      map.set(key, item);
     }
   }
 
-  return changed ? next : current;
+  return map;
+}
+
+function sameReferenceList<T>(left: T[], right: T[]): boolean {
+  return left.length === right.length && left.every((item, index) => item === right[index]);
 }
 
 function sessionsEqual(left: SessionMeta, right: SessionMeta) {
