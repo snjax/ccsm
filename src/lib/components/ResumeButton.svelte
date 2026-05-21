@@ -1,26 +1,61 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import type { SessionMeta } from '$lib/types';
 
   type Props = {
     session: SessionMeta;
-    onResume: () => void;
+    onResume: (skipPermissions: boolean) => void;
     busy: boolean;
   };
 
   let { session, onResume, busy }: Props = $props();
+  let skipPermissions = $state(false);
   let disabled = $derived(!session.id || !session.cwd || busy);
+
+  onMount(() => {
+    skipPermissions = localStorage.getItem('ccsm.resume.skipPermissions') === 'true';
+  });
+
+  function onSkipPermissionsChange(event: Event) {
+    skipPermissions = event.currentTarget instanceof HTMLInputElement && event.currentTarget.checked;
+    localStorage.setItem('ccsm.resume.skipPermissions', String(skipPermissions));
+  }
 </script>
 
-<button class="resume" type="button" data-testid="resume-button" {disabled} onclick={onResume}>
-  <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false">
-    <path d="M4 5h16v14H4z" />
-    <path d="m7 9 3 3-3 3" />
-    <path d="M12 15h5" />
-  </svg>
-  <span>{busy ? 'Starting...' : 'Resume in terminal'}</span>
-</button>
+<div class="resume-control">
+  <button
+    class="resume"
+    type="button"
+    data-testid="resume-button"
+    {disabled}
+    onclick={() => onResume(skipPermissions)}
+  >
+    <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false">
+      <path d="M4 5h16v14H4z" />
+      <path d="m7 9 3 3-3 3" />
+      <path d="M12 15h5" />
+    </svg>
+    <span>{busy ? 'Starting...' : 'Resume in terminal'}</span>
+  </button>
+
+  <label class="skip" title="Pass --dangerously-skip-permissions to claude">
+    <input
+      type="checkbox"
+      data-testid="resume-skip-permissions"
+      checked={skipPermissions}
+      onchange={onSkipPermissionsChange}
+    />
+    <span>Skip permissions</span>
+  </label>
+</div>
 
 <style>
+  .resume-control {
+    display: grid;
+    justify-items: end;
+    gap: var(--sp-1);
+  }
+
   .resume {
     display: inline-flex;
     min-height: 36px;
@@ -74,5 +109,34 @@
     stroke-linecap: round;
     stroke-linejoin: round;
     stroke-width: 2;
+  }
+
+  .skip {
+    display: inline-flex;
+    color: var(--text-dim);
+    cursor: pointer;
+    align-items: center;
+    gap: var(--sp-1);
+    font-size: 0.74rem;
+    line-height: 1.2;
+    user-select: none;
+    white-space: nowrap;
+  }
+
+  .skip input {
+    width: 0.85rem;
+    height: 0.85rem;
+    margin: 0;
+    accent-color: var(--accent);
+  }
+
+  .skip:hover {
+    color: var(--text);
+  }
+
+  @media (max-width: 640px) {
+    .resume-control {
+      justify-items: start;
+    }
   }
 </style>

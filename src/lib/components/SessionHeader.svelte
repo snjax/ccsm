@@ -6,7 +6,7 @@
   type Props = {
     session: SessionMeta;
     busy: boolean;
-    onResume: () => void;
+    onResume: (skipPermissions: boolean) => void;
   };
 
   let { session, busy, onResume }: Props = $props();

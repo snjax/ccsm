@@ -90,7 +90,7 @@
     }
   });
 
-  async function onResume() {
+  async function onResume(skipPermissions: boolean) {
     if (!session.id || !session.cwd) {
       return;
     }
@@ -98,7 +98,7 @@
     resumeBusy = true;
 
     try {
-      await api.spawnResume(session.id, session.cwd);
+      await api.spawnResume(session.id, session.cwd, skipPermissions);
     } catch (error) {
       toastStore.show(`Resume failed: ${errorMessage(error)}`, 'error');
     } finally {

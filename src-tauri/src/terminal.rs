@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// Ordered list of basenames for fallback PATH probing (kept for systems
 /// without gsettings or $TERMINAL).
@@ -70,15 +71,15 @@ pub fn validate_cwd(cwd: &Path) -> Result<(), SpawnError> {
 /// Each template uses `{cwd}`, `{cmd}`, or `{cwd_shell}` placeholders.
 fn known_terminal(basename: &str) -> Option<&'static [&'static str]> {
     match basename {
-        "gnome-terminal" => Some(&["--working-directory", "{cwd}", "--", "bash", "-c", "{cmd}"]),
-        "konsole" => Some(&["--workdir", "{cwd}", "-e", "bash", "-c", "{cmd}"]),
-        "xfce4-terminal" => Some(&["--working-directory={cwd}", "-x", "bash", "-c", "{cmd}"]),
-        "alacritty" => Some(&["--working-directory", "{cwd}", "-e", "bash", "-c", "{cmd}"]),
-        "kitty" => Some(&["--directory", "{cwd}", "bash", "-c", "{cmd}"]),
-        "foot" => Some(&["--working-directory={cwd}", "bash", "-c", "{cmd}"]),
-        "wezterm" => Some(&["start", "--cwd", "{cwd}", "--", "bash", "-c", "{cmd}"]),
-        "ghostty" => Some(&["--working-directory={cwd}", "-e", "bash", "-c", "{cmd}"]),
-        "xterm" => Some(&["-e", "bash", "-c", "cd {cwd_shell} && {cmd}"]),
+        "gnome-terminal" => Some(&["--working-directory", "{cwd}", "--", "bash", "-lc", "{cmd}"]),
+        "konsole" => Some(&["--workdir", "{cwd}", "-e", "bash", "-lc", "{cmd}"]),
+        "xfce4-terminal" => Some(&["--working-directory={cwd}", "-x", "bash", "-lc", "{cmd}"]),
+        "alacritty" => Some(&["--working-directory", "{cwd}", "-e", "bash", "-lc", "{cmd}"]),
+        "kitty" => Some(&["--directory", "{cwd}", "bash", "-lc", "{cmd}"]),
+        "foot" => Some(&["--working-directory={cwd}", "bash", "-lc", "{cmd}"]),
+        "wezterm" => Some(&["start", "--cwd", "{cwd}", "--", "bash", "-lc", "{cmd}"]),
+        "ghostty" => Some(&["--working-directory={cwd}", "-e", "bash", "-lc", "{cmd}"]),
+        "xterm" => Some(&["-e", "bash", "-lc", "cd {cwd_shell} && {cmd}"]),
         _ => None,
     }
 }
@@ -146,6 +147,7 @@ pub fn build_command(
     cwd: &Path,
     which_check: impl Fn(&str) -> bool,
 ) -> Result<TerminalSpawn, SpawnError> {
+    validate_session_id(session_id)?;
     let env_lookup = |name: &str| std::env::var(name).ok();
     let detection = Detection {
         which_check: &which_check,
@@ -153,7 +155,8 @@ pub fn build_command(
         env_lookup: &env_lookup,
     };
     let template = detect_template_with(&detection).ok_or(SpawnError::NoTerminalFound)?;
-    materialize(&template, session_id, cwd)
+    let cmd = format!("claude --resume {}", shell_quote(session_id));
+    materialize(&template, &cmd, cwd)
 }
 
 #[cfg(test)]
@@ -162,8 +165,10 @@ pub(crate) fn build_command_with(
     cwd: &Path,
     detection: Detection<'_>,
 ) -> Result<TerminalSpawn, SpawnError> {
+    validate_session_id(session_id)?;
     let template = detect_template_with(&detection).ok_or(SpawnError::NoTerminalFound)?;
-    materialize(&template, session_id, cwd)
+    let cmd = format!("claude --resume {}", shell_quote(session_id));
+    materialize(&template, &cmd, cwd)
 }
 
 fn template_for_basename(basename: String) -> TerminalTemplate {
@@ -173,14 +178,14 @@ fn template_for_basename(basename: String) -> TerminalTemplate {
             args: vec![
                 "--".into(),
                 "bash".into(),
-                "-c".into(),
+                "-lc".into(),
                 "cd {cwd_shell} && {cmd}".into(),
             ],
         };
     }
 
     let args = known_terminal(&basename)
-        .unwrap_or(&["-e", "bash", "-c", "cd {cwd_shell} && {cmd}"])
+        .unwrap_or(&["-e", "bash", "-lc", "cd {cwd_shell} && {cmd}"])
         .iter()
         .map(|arg| (*arg).to_string())
         .collect();
@@ -193,16 +198,14 @@ fn template_for_basename(basename: String) -> TerminalTemplate {
 
 pub fn materialize(
     template: &TerminalTemplate,
-    session_id: &str,
+    cmd_str: &str,
     cwd: &Path,
 ) -> Result<TerminalSpawn, SpawnError> {
-    validate_session_id(session_id)?;
     validate_cwd(cwd)?;
 
     let cwd_str = cwd.to_string_lossy().to_string();
     let cwd_shell = shell_quote(&cwd_str);
-    let cmd = format!("claude --resume {}", shell_quote(session_id));
-    let args = apply_template(&template.args, &cwd_str, &cwd_shell, &cmd);
+    let args = apply_template(&template.args, &cwd_str, &cwd_shell, cmd_str);
 
     Ok(TerminalSpawn {
         program: template.program.clone(),
@@ -222,13 +225,128 @@ fn apply_template(template: &[String], cwd: &str, cwd_shell: &str, cmd: &str) ->
 }
 
 fn which_on_path(bin: &str) -> bool {
+    which_path_on_path(bin).is_some()
+}
+
+fn which_path_on_path(bin: &str) -> Option<PathBuf> {
     if let Ok(path) = std::env::var("PATH") {
-        return path.split(':').any(|dir| {
+        return path.split(':').find_map(|dir| {
             let candidate = std::path::Path::new(dir).join(bin);
-            candidate.is_file()
+            absolute_existing_file(&candidate)
         });
     }
-    false
+    None
+}
+
+fn absolute_existing_file(path: &Path) -> Option<PathBuf> {
+    if !path.is_file() {
+        return None;
+    }
+    if path.is_absolute() {
+        return Some(path.to_path_buf());
+    }
+    std::env::current_dir().ok().map(|cwd| cwd.join(path))
+}
+
+pub fn detect_claude_bin() -> String {
+    if let Some(path) = which_path_on_path("claude") {
+        return path.to_string_lossy().to_string();
+    }
+
+    if let Some(path) = detect_claude_from_shell() {
+        return path;
+    }
+
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if let Some(home) = home {
+        let probes = claude_probe_paths(&home);
+        if let Some(path) = resolve_claude_in(&probes, &home, |_| None) {
+            return path;
+        }
+    }
+
+    "claude".to_string()
+}
+
+pub(crate) fn resolve_claude_in(
+    paths: &[PathBuf],
+    _home: &Path,
+    which: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<String> {
+    if let Some(path) = which("claude").filter(|path| path.is_absolute() && path.is_file()) {
+        return Some(path.to_string_lossy().to_string());
+    }
+
+    paths
+        .iter()
+        .find(|path| path.is_file())
+        .map(|path| path.to_string_lossy().to_string())
+}
+
+fn detect_claude_from_shell() -> Option<String> {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "bash".to_string());
+    let output = run_command_with_timeout(
+        Command::new(shell)
+            .args(["-lic", "command -v claude"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+        Duration::from_secs(2),
+    )?;
+    if !output.status.success() {
+        return None;
+    }
+
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .and_then(|line| {
+            let path = Path::new(line);
+            (path.is_absolute() && path.is_file()).then(|| line.to_string())
+        })
+}
+
+fn run_command_with_timeout(
+    command: &mut Command,
+    timeout: Duration,
+) -> Option<std::process::Output> {
+    let mut child = command.spawn().ok()?;
+    let deadline = Instant::now() + timeout;
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait_with_output();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(_) => return None,
+        }
+    }
+}
+
+fn claude_probe_paths(home: &Path) -> Vec<PathBuf> {
+    let mut paths = vec![
+        home.join(".local/bin/claude"),
+        home.join(".claude/local/claude"),
+        home.join(".npm-global/bin/claude"),
+        PathBuf::from("/usr/local/bin/claude"),
+    ];
+
+    let versions = home.join(".nvm/versions/node");
+    if let Ok(entries) = std::fs::read_dir(versions) {
+        let mut node_bins = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path().join("bin/claude"))
+            .collect::<Vec<_>>();
+        node_bins.sort();
+        paths.extend(node_bins);
+    }
+
+    paths
 }
 
 fn query_gsettings() -> Option<String> {
@@ -259,7 +377,7 @@ fn terminal_basename(value: &str) -> String {
         .unwrap_or_else(|| trimmed.to_string())
 }
 
-fn shell_quote(s: &str) -> String {
+pub(crate) fn shell_quote(s: &str) -> String {
     let escaped = s.replace('\'', "'\\''");
     format!("'{escaped}'")
 }
@@ -337,6 +455,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let r = build_with(&["gnome-terminal"], None, None, tmp.path()).unwrap();
         assert_eq!(r.program, "gnome-terminal");
+        assert!(r.args.iter().any(|a| a == "-lc"));
         assert!(r.args.iter().any(|a| a.contains("claude --resume")));
         assert!(r
             .args
@@ -349,6 +468,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let r = build_with(&["xterm"], None, None, tmp.path()).unwrap();
         assert_eq!(r.program, "xterm");
+        assert!(r.args.iter().any(|a| a == "-lc"));
         assert!(r.args.iter().any(|a| a.contains("cd '")));
     }
 
@@ -492,8 +612,9 @@ mod tests {
         let which_count_after_detect = which_calls.get();
         let gsettings_count_after_detect = gsettings_calls.get();
 
-        let first = materialize(&template, SESSION_ID, tmp.path()).unwrap();
-        let second = materialize(&template, SESSION_ID, tmp.path()).unwrap();
+        let cmd = format!("claude --resume {}", shell_quote(SESSION_ID));
+        let first = materialize(&template, &cmd, tmp.path()).unwrap();
+        let second = materialize(&template, &cmd, tmp.path()).unwrap();
 
         assert_eq!(first.program, second.program);
         assert_eq!(first.args, second.args);
@@ -504,5 +625,59 @@ mod tests {
     #[test]
     fn shell_quote_escapes_single_quotes() {
         assert_eq!(shell_quote("a'b"), "'a'\\''b'");
+    }
+
+    #[test]
+    fn materialize_uses_caller_supplied_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let template = template_for_basename("xterm".to_string());
+        let spawn = materialize(&template, "'/tmp/my claude' --resume 'abc'", tmp.path()).unwrap();
+
+        assert!(spawn
+            .args
+            .iter()
+            .any(|arg| arg.contains("'/tmp/my claude' --resume 'abc'")));
+    }
+
+    #[test]
+    fn terminal_templates_use_login_shell() {
+        for basename in [
+            "gnome-terminal",
+            "konsole",
+            "xfce4-terminal",
+            "alacritty",
+            "kitty",
+            "foot",
+            "wezterm",
+            "ghostty",
+            "xterm",
+        ] {
+            let args = known_terminal(basename).unwrap();
+
+            assert!(args.contains(&"-lc"), "{basename} did not use bash -lc");
+            assert!(!args.contains(&"-c"), "{basename} still used bash -c");
+        }
+    }
+
+    #[test]
+    fn resolve_claude_in_finds_existing_probe_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let claude = home.join(".local/bin/claude");
+        std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
+        std::fs::write(&claude, "").unwrap();
+
+        let resolved = resolve_claude_in(std::slice::from_ref(&claude), home, |_| None);
+
+        assert_eq!(resolved, Some(claude.to_string_lossy().to_string()));
+    }
+
+    #[test]
+    fn resolve_claude_in_returns_none_when_nothing_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let resolved = resolve_claude_in(&[home.join(".local/bin/claude")], home, |_| None);
+
+        assert_eq!(resolved, None);
     }
 }

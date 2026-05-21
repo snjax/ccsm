@@ -75,6 +75,7 @@ export const api = {
     invokeCmd<SessionRender>('get_session_render_tail', { filePath, fromSection }),
   getSessionMarkdown: (filePath: string) => invokeCmd<string>('get_session_markdown', { filePath }),
   search: (query: string) => invokeCmd<SessionMatch[]>('search', { query }),
-  spawnResume: (sessionId: string, cwd: string) => invokeCmd<number>('spawn_resume', { sessionId, cwd }),
+  spawnResume: (sessionId: string, cwd: string, skipPermissions: boolean) =>
+    invokeCmd<number>('spawn_resume', { sessionId, cwd, skipPermissions }),
   parserVersion: () => invokeCmd<string>('parser_version')
 };

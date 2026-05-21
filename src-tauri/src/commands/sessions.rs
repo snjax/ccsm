@@ -82,6 +82,7 @@ pub struct AppState {
     /// Claude Code projects root.
     pub root: PathBuf,
     pub terminal_template: Option<TerminalTemplate>,
+    pub claude_bin: String,
     inner: Mutex<Inner>,
     markdown_cache: Mutex<HashMap<PathBuf, CachedRender>>,
 }
@@ -107,9 +108,12 @@ impl AppState {
         if let Some(template) = &terminal_template {
             eprintln!("ccsm: terminal = {} {:?}", template.program, template.args);
         }
+        let claude_bin = crate::terminal::detect_claude_bin();
+        eprintln!("ccsm: claude = {}", claude_bin);
         Self {
             root,
             terminal_template,
+            claude_bin,
             inner: Mutex::new(Inner {
                 projects,
                 index,
